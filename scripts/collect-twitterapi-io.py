@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import http.client
 import json
 import os
 import subprocess
@@ -46,7 +47,6 @@ def fail(message, output_path=None):
 
 
 def get_api_key():
-    load_local_env()
     key = os.environ.get("TWITTERAPI_IO_KEY")
     if key:
         return key
@@ -181,10 +181,51 @@ def get_last_tweets(handle, api_key):
     return curl_json(url, api_key)
 
 
-def collect_account(account, api_key, since):
+def sorsa_tweet(post, handle):
+    """Keep the fields consumed by topic scoring, the audit and official link discovery."""
+    tweet_id = str(post.get("id") or "")
+    if not tweet_id.isdigit():
+        raise ValueError("Missing Sorsa post ID")
+    username = (post.get("user") or {}).get("username") or handle.lstrip("@")
+    links = [{"expanded_url": e["link"]} for e in post.get("entities") or []
+             if e.get("type") == "url" and e.get("link")]
+    return {
+        "id": tweet_id, "url": f"https://x.com/{username}/status/{tweet_id}",
+        "createdAt": post.get("created_at"), "text": post.get("full_text") or "",
+        "isReply": bool(post.get("is_reply")), "retweeted_tweet": post.get("retweeted_status"),
+        "retweetCount": post.get("retweet_count") or 0, "replyCount": post.get("reply_count") or 0,
+        "likeCount": post.get("likes_count") or 0, "quoteCount": post.get("quote_count") or 0,
+        "entities": {"urls": links},
+    }
+
+
+def get_sorsa_tweets(handle, api_key):
+    """One metered page per enabled account. Never put the key in a process argument."""
+    body = json.dumps({"username": handle.lstrip("@"), "type": "posts", "with_replies": False})
+    conn = http.client.HTTPSConnection("api.sorsa.io", timeout=30)
+    try:
+        conn.request("POST", "/v3/user-tweets", body=body,
+                     headers={"Content-Type": "application/json", "ApiKey": api_key})
+        response = conn.getresponse()
+        if response.status == 429:
+            return {"message": "Sorsa rate limit reached", "tweets": []}
+        if response.status != 200:
+            raise RuntimeError(f"Sorsa returned HTTP {response.status}")
+        data = json.load(response)
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise RuntimeError(f"Sorsa request failed ({type(exc).__name__})") from None
+    finally:
+        conn.close()
+    if not isinstance(data, dict) or not isinstance(data.get("tweets"), list):
+        raise ValueError("Invalid Sorsa timeline")
+    return {"status": "success", "hasMore": bool(data.get("next_cursor")),
+            "tweets": [sorsa_tweet(t, handle) for t in data["tweets"] if not t.get("is_reply")]}
+
+
+def collect_account(account, api_key, since, fetch_page=get_last_tweets):
     handle = account["handle"]
     try:
-        data = get_last_tweets(handle, api_key)
+        data = fetch_page(handle, api_key)
         tweets = extract_tweets(data)
         kept = []
         for tweet in tweets:
@@ -220,9 +261,13 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "twitterapi-io-results.json"
 
-    api_key = get_api_key()
+    load_local_env()
+    sorsa_key = os.environ.get("SORSA_API_KEY", "").strip()
+    provider = "sorsa.io" if sorsa_key else "twitterapi.io"
+    fetch_page = get_sorsa_tweets if sorsa_key else get_last_tweets
+    api_key = sorsa_key or get_api_key()
     if not api_key:
-        return fail("TWITTERAPI_IO_KEY is not set and macOS Keychain fallback did not return a key", output_path)
+        return fail("Set SORSA_API_KEY or TWITTERAPI_IO_KEY, or configure the existing Keychain fallback", output_path)
 
     now = datetime.now(timezone.utc)
     since = now - timedelta(hours=int(os.environ.get("TWITTERAPI_IO_WINDOW_HOURS", "36")))
@@ -236,7 +281,7 @@ def main():
         for index, account in enumerate(accounts):
             if index > 0 and request_interval > 0:
                 time.sleep(request_interval)
-            future = executor.submit(collect_account, account, api_key, since)
+            future = executor.submit(collect_account, account, api_key, since, fetch_page)
             futures[future] = index
 
         for future in as_completed(futures):
@@ -246,21 +291,22 @@ def main():
 
     payload = {
         "schema_version": 1,
-        "provider": "twitterapi.io",
+        "provider": provider,
         "status": "ok",
         "collected_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "run_date": run_date,
         "window_hours": int(os.environ.get("TWITTERAPI_IO_WINDOW_HOURS", "36")),
         "request_interval_seconds": request_interval,
         "max_workers": max_workers,
-        "endpoint": "GET https://api.twitterapi.io/twitter/user/last_tweets",
+        "endpoint": ("POST https://api.sorsa.io/v3/user-tweets" if sorsa_key
+                     else "GET https://api.twitterapi.io/twitter/user/last_tweets"),
         "include_replies": False,
         "accounts": results,
     }
     output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     summary = {
         "schema_version": 1,
-        "provider": "twitterapi.io",
+        "provider": provider,
         "status": payload["status"],
         "output": str(output_path.relative_to(ROOT.parent)),
         "accounts": [
