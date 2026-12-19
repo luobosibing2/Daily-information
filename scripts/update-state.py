@@ -159,6 +159,10 @@ def github_release_fulltext_counts(github_sources):
     return counts
 
 
+def twitter_provider(twitter):
+    return "sorsa.io" if twitter.get("provider") == "sorsa.io" else "twitterapi.io"
+
+
 def twitter_collection_status(twitter):
     provider_status = twitter.get("status")
     if provider_status != "ok":
@@ -279,19 +283,20 @@ def source_health(raw, run_date):
     twitter_ok = twitter_status == "ok"
     kept_total = sum(account.get("kept_count", 0) for account in twitter.get("accounts", []))
     failed_accounts = [account.get("handle") for account in twitter.get("accounts", []) if account.get("status") != "ok"]
-    sources["twitterapi.io"] = {
+    provider = twitter_provider(twitter)
+    sources[provider] = {
         "status": twitter_status,
         "last_success" if twitter_ok else "last_checked": run_date,
         "consecutive_failures": 0 if twitter_ok else 1,
         "note": f"{len(twitter.get('accounts', []))} configured accounts processed; {kept_total} direct X items kept in the {twitter.get('window_hours', 36)}h window.",
     }
     if failed_accounts:
-        sources["twitterapi.io"]["failed_accounts"] = failed_accounts
+        sources[provider]["failed_accounts"] = failed_accounts
     sources["x-twitter"] = {
-        "status": "ok_via_twitterapi_io" if twitter_ok else twitter_status,
+        "status": f"ok_via_{provider.replace('.', '_')}" if twitter_ok else twitter_status,
         "last_checked": run_date,
         "consecutive_failures": 0 if twitter_ok else 1,
-        "note": "Direct X evidence is collected only through twitterapi.io; Exa MCP is not used.",
+        "note": f"Direct X evidence collected through {provider}.",
     }
 
     return {
@@ -366,6 +371,7 @@ def manifest(raw, run_date):
             "official_pages_limited": official_counts["limited"],
             "official_pages_failed": official_counts["failed"],
             "twitterapi_io_used": twitter.get("status") == "ok",
+            "twitter_provider": twitter_provider(twitter),
             "twitterapi_io_status": twitter_status,
             "x_twitter_direct_count": kept_total,
             "x_twitter_used": twitter_status in {"ok", "partial"},
@@ -417,7 +423,7 @@ def build_limitations(raw):
     if twitter_status in {"failed", "partial"}:
         failed_accounts = [account.get("handle") for account in twitter.get("accounts", []) if account.get("status") != "ok"]
         if failed_accounts:
-            limitations.append(f"twitterapi.io {twitter_status}: failed accounts: {', '.join(failed_accounts)}.")
+            limitations.append(f"{twitter_provider(twitter)} {twitter_status}: failed accounts: {', '.join(failed_accounts)}.")
     return limitations
 
 
