@@ -149,8 +149,8 @@ def tweet_score(tweet, matched_keywords, account):
     return max(score, 0)
 
 
-def boundary_note(tweet):
-    notes = ["direct-x from twitterapi.io"]
+def boundary_note(tweet, provider="twitterapi.io"):
+    notes = [f"direct-x from {provider}"]
     text = tweet.get("text") or ""
     if text.strip().startswith("RT @") or tweet.get("retweeted_tweet"):
         notes.append("retweet downranked but retained")
@@ -187,7 +187,7 @@ def tweet_markdown(tweet_id, url):
     return str(tweet_id or "")
 
 
-def build_item(account_result, configured_account, tweet, topics):
+def build_item(account_result, configured_account, tweet, topics, provider="twitterapi.io"):
     keyword_topics, matched_keywords = topic_keyword_matches(tweet, topics)
     account_topics = configured_account.get("topics", [])
     matched_topics = ordered_topic_union(topics, keyword_topics, account_topics)
@@ -211,7 +211,7 @@ def build_item(account_result, configured_account, tweet, topics):
         "matched_keywords": matched_keywords,
         "account_topics": account_topics,
         "evidence_level": "direct-x",
-        "boundary_note": boundary_note(tweet),
+        "boundary_note": boundary_note(tweet, provider),
     }
 
 
@@ -263,6 +263,7 @@ def build_brief(run_date, root=ROOT):
     accounts = load_accounts(root)
     twitter_path = root / "raw" / run_date / "twitterapi-io-results.json"
     twitter = read_json(twitter_path, {"status": "missing", "accounts": []})
+    provider = twitter.get("provider") or "twitterapi.io"
     status, failed_accounts, skipped_accounts = coverage_status(twitter)
 
     items = []
@@ -271,7 +272,7 @@ def build_brief(run_date, root=ROOT):
             continue
         configured_account = accounts.get(normalize_handle(account_result.get("handle")), {})
         for tweet in account_result.get("tweets", []) or []:
-            item = build_item(account_result, configured_account, tweet, topics)
+            item = build_item(account_result, configured_account, tweet, topics, provider)
             if not item.get("tweet_id"):
                 continue
             items.append(item)
@@ -317,7 +318,7 @@ def build_brief(run_date, root=ROOT):
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "status": status,
         "coverage": {
-            "provider": "twitterapi.io",
+            "provider": provider,
             "provider_status": twitter.get("status") or "missing",
             "account_count": len(twitter.get("accounts", []) or []),
             "ok_accounts": sum(1 for account in twitter.get("accounts", []) or [] if account.get("status") == "ok"),
@@ -334,7 +335,7 @@ def build_brief(run_date, root=ROOT):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Build a topic-grouped summary of twitterapi.io direct X items.")
+    parser = argparse.ArgumentParser(description="Build a topic-grouped summary of X direct X items.")
     parser.add_argument("--date", required=True)
     parser.add_argument("--root", default=str(ROOT))
     parser.add_argument("--stdout", action="store_true")
